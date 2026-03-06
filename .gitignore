@@ -1,0 +1,23 @@
+# Python-generated files
+__pycache__/
+*.py[oc]
+build/
+dist/
+wheels/
+*.egg-info
+
+# Virtual environments
+.venv
+
+# Secrets & credentials
+.env
+*-sa.json
+*-sa-*.json
+*-key.json
+*-key-*.json
+service_account*.json
+annular-moon-*.json
+
+# Audit output (may contain sensitive file/share data)
+*.csv
+*.html

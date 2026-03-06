@@ -1,0 +1,14 @@
+[project]
+name = "gdrive-reporter"
+version = "0.1.0"
+description = "Google Workspace Drive audit: list externally shared files and folders"
+requires-python = ">=3.10"
+dependencies = [
+    "google-auth>=2.0.0",
+    "google-api-python-client>=2.0.0",
+    "python-dotenv>=1.0.0",
+    "rich>=13.0.0",
+]
+
+[project.scripts]
+gdrive-reporter = "list_external_shares:main"
