@@ -72,16 +72,33 @@ try:
 except ImportError:
     pass
 
-# Scopes required for domain-wide delegation
+# Scopes required for domain-wide delegation (admin mode)
 SCOPES = [
     "https://www.googleapis.com/auth/admin.directory.user.readonly",
     "https://www.googleapis.com/auth/drive.readonly",
     "https://www.googleapis.com/auth/admin.reports.usage.readonly",
 ]
 
+# Scopes for personal mode (user's own Drive only)
+PERSONAL_SCOPES = [
+    "openid",
+    "https://www.googleapis.com/auth/drive.readonly",
+    "https://www.googleapis.com/auth/userinfo.email",
+]
+
+PERSONAL_TOKEN_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), ".gdrive_personal_token.json"
+)
+
+# Default approved-list file (in the same directory as this script).
+# If this file exists it is loaded automatically; use --approved to override.
+DEFAULT_APPROVED_FILE = os.path.join(
+    os.path.dirname(os.path.abspath(__file__)), "approved.txt"
+)
+
 SETUP_GUIDE = """
 ╔══════════════════════════════════════════════════════════════════════╗
-║              SERVICE ACCOUNT SETUP GUIDE                            ║
+║              SERVICE ACCOUNT SETUP GUIDE                             ║
 ╚══════════════════════════════════════════════════════════════════════╝
 
 Your credentials file is missing or invalid. Follow these steps to create one:
@@ -141,7 +158,7 @@ Your credentials file is missing or invalid. Follow these steps to create one:
 
 DELEGATION_GUIDE = """
 ╔══════════════════════════════════════════════════════════════════════╗
-║          DOMAIN-WIDE DELEGATION NOT CONFIGURED                      ║
+║          DOMAIN-WIDE DELEGATION NOT CONFIGURED                       ║
 ╚══════════════════════════════════════════════════════════════════════╝
 
 The service account exists but does not have permission to impersonate
@@ -334,6 +351,93 @@ def interactive_setup() -> None:
     print(f"    uv run list_external_shares.py --user {admin}\n")
 
 
+def interactive_personal_setup() -> str:
+    """Walk the user through creating an OAuth client ID for personal mode.
+
+    Returns the path to the downloaded client secrets JSON file.
+    """
+    print("=" * 60)
+    print("  Personal Mode Setup — Scan Your Own Drive")
+    print("=" * 60)
+
+    # ── Step 1: Google Cloud project ──
+    print("\n━━━ Step 1 of 4: Create a Google Cloud project ━━━━━━━━━━━━━\n")
+    print("  I'll open the Google Cloud Console. Create a new project")
+    print("  (or select an existing one).\n")
+    input("  Press Enter to open Google Cloud Console...")
+    webbrowser.open("https://console.cloud.google.com/projectcreate")
+    input("  Press Enter when your project is ready...")
+
+    # ── Step 2: Enable Drive API ──
+    print("\n━━━ Step 2 of 4: Enable the Google Drive API ━━━━━━━━━━━━━━\n")
+    print("  I'll open the API Library. Make sure your project is")
+    print("  selected in the dropdown at the top of the page.\n")
+    print("  Search for 'Google Drive API' and click Enable.\n")
+    input("  Press Enter to open the API Library...")
+    webbrowser.open("https://console.cloud.google.com/apis/library/drive.googleapis.com")
+    input("  Press Enter when Google Drive API is enabled...")
+
+    # ── Step 3: OAuth consent screen ──
+    print("\n━━━ Step 3 of 4: Configure OAuth consent screen ━━━━━━━━━━━\n")
+    print("  I'll open the OAuth consent screen settings.\n")
+    print("  Configure it as follows:")
+    print("    • User type: Internal (Workspace) or External (personal Gmail)")
+    print("    • App name: anything (e.g. 'Drive Audit')")
+    print("    • User support email: your email")
+    print("    • Scopes: click 'Add or remove scopes', find")
+    print("      'Google Drive API .../auth/drive.readonly' and tick it")
+    print("    • If External: add your email as a test user\n")
+    input("  Press Enter to open OAuth consent screen...")
+    webbrowser.open("https://console.cloud.google.com/apis/credentials/consent")
+    input("  Press Enter when the consent screen is configured...")
+
+    # ── Step 4: Create OAuth client ID ──
+    print("\n━━━ Step 4 of 4: Create OAuth client ID & download JSON ━━━\n")
+    print("  I'll open the Credentials page.\n")
+    print("    1. Click '+ Create Credentials' → 'OAuth client ID'")
+    print("    2. Application type: Desktop app")
+    print("    3. Name: anything (e.g. 'Drive Audit Desktop')")
+    print("    4. Click 'Create'")
+    print("    5. Click 'Download JSON' on the confirmation dialog")
+    print("    6. Save the file somewhere safe\n")
+    input("  Press Enter to open the Credentials page...")
+    webbrowser.open("https://console.cloud.google.com/apis/credentials")
+    print()
+    creds_path = input("  Path to the downloaded client secret JSON file: ").strip()
+    if not creds_path:
+        print("  Path is required. Aborting.")
+        sys.exit(1)
+    creds_path = os.path.expanduser(creds_path)
+
+    if not os.path.exists(creds_path):
+        print(f"\n  File not found: {creds_path}")
+        print("  Make sure you entered the correct path. Aborting.")
+        sys.exit(1)
+
+    # Quick validation — should contain "installed" key
+    try:
+        with open(creds_path, "r") as f:
+            data = json.load(f)
+        if "installed" not in data:
+            print("\n  ⚠ This doesn't look like a Desktop OAuth client JSON.")
+            print("  Expected a file with an 'installed' key.")
+            print("  Make sure you chose 'Desktop app' as the application type.")
+            resp = input("  Continue anyway? [y/N] ").strip()
+            if resp.lower() != "y":
+                sys.exit(1)
+    except (json.JSONDecodeError, PermissionError) as exc:
+        print(f"\n  Could not read file: {exc}")
+        sys.exit(1)
+
+    print(f"\n{'=' * 60}")
+    print("  ✓ Personal mode setup complete!")
+    print(f"{'=' * 60}")
+    print("\n  Run the audit with:\n")
+    print(f"    uv run list_external_shares.py --personal {creds_path}\n")
+
+    return creds_path
+
+
 def _log(message: str) -> None:
     """Print a message, using rich console if available to avoid clobbering progress bars."""
     if RICH_AVAILABLE:
@@ -362,6 +466,35 @@ def sanitize_csv_value(value: str) -> str:
     if isinstance(value, str) and value and value[0] in ("=", "+", "-", "@", "\t", "\r"):
         return "'" + value
     return value
+
+
+def load_approved_file(filepath: str) -> tuple[list[str], set[str]]:
+    """Parse an approved-list file into domain and email lists.
+
+    Returns ``(approved_domains, approved_emails)`` where:
+    - ``approved_domains`` contains bare domain strings (e.g. ``"example.com"``)
+    - ``approved_emails`` contains full email addresses
+
+    Lines starting with ``#`` are comments, blank lines are skipped.
+    A line like ``@example.com`` adds to *approved_domains*.
+    Any other non-blank line is treated as an exact email address.
+    Wildcard patterns (``*.example.com``, ``*@example.com``) add the
+    domain portion to *approved_domains*.
+    """
+    approved_domains: list[str] = []
+    approved_emails: set[str] = set()
+    with open(filepath, encoding="utf-8") as f:
+        for line in f:
+            entry = line.strip().lower()
+            if not entry or entry.startswith("#"):
+                continue
+            if entry.startswith("@"):
+                approved_domains.append(entry[1:])  # @domain.com → domain.com
+            else:
+                approved_emails.add(entry)
+                if entry.startswith("*.") or entry.startswith("*@"):
+                    approved_domains.append(entry.lstrip("*@."))
+    return approved_domains, approved_emails
 
 
 def validate_credentials_file(credentials_file: str) -> dict:
@@ -432,6 +565,46 @@ def validate_credentials_file(credentials_file: str) -> dict:
     print(f"  Client ID:       {client_id}")
 
     return data
+
+
+def get_personal_credentials(client_secrets_file: str):
+    """Authenticate as the current user via OAuth browser flow.
+
+    On first run, opens a browser for consent and saves the token locally.
+    On subsequent runs, reuses the saved token (refreshing if needed).
+    Returns (credentials, user_email).
+    """
+    from google.auth.transport.requests import Request
+    from google.oauth2.credentials import Credentials
+    from google_auth_oauthlib.flow import InstalledAppFlow
+
+    creds = None
+
+    # Try to load saved token
+    if os.path.exists(PERSONAL_TOKEN_FILE):
+        creds = Credentials.from_authorized_user_file(PERSONAL_TOKEN_FILE, PERSONAL_SCOPES)
+
+    # Refresh or re-authenticate
+    if creds and creds.expired and creds.refresh_token:
+        try:
+            creds.refresh(Request())
+        except Exception:
+            creds = None  # Token invalid, re-authenticate
+
+    if not creds or not creds.valid:
+        flow = InstalledAppFlow.from_client_secrets_file(client_secrets_file, PERSONAL_SCOPES)
+        creds = flow.run_local_server(port=0)
+        # Save token for next run
+        with open(PERSONAL_TOKEN_FILE, "w") as token_f:
+            token_f.write(creds.to_json())
+        print(f"  Token saved to {PERSONAL_TOKEN_FILE}")
+
+    # Discover the authenticated user's email
+    oauth2_service = build("oauth2", "v2", credentials=creds)
+    user_info = oauth2_service.userinfo().get().execute()
+    user_email = user_info.get("email", "unknown")
+
+    return creds, user_email
 
 
 def get_delegated_credentials(credentials_file: str, scopes: list[str], subject: str):
@@ -538,8 +711,18 @@ def list_all_users(
     return users
 
 
-def is_external_permission(perm: dict, domain: str) -> bool:
-    """Check if a permission grants access outside the domain."""
+def is_external_permission(
+    perm: dict,
+    domain: str,
+    approved_domains: list[str] | None = None,
+    approved_emails: set[str] | None = None,
+) -> bool:
+    """Check if a permission grants access outside the domain.
+
+    Permissions from addresses matching *approved_domains* or
+    *approved_emails* (e.g. Google service accounts) are silently
+    treated as internal.
+    """
     perm_type = perm.get("type", "")
 
     if perm_type == "anyone":
@@ -553,16 +736,30 @@ def is_external_permission(perm: dict, domain: str) -> bool:
     if perm_type in ("user", "group"):
         email = perm.get("emailAddress", "")
         if email and not email.lower().endswith("@" + domain.lower()):
+            email_lower = email.lower()
+            # Check exact email match
+            if approved_emails and email_lower in approved_emails:
+                return False
+            # Check domain match
+            if approved_domains:
+                email_domain = email_lower.rsplit("@", 1)[-1]
+                if email_domain in approved_domains:
+                    return False
             return True
 
     return False
 
 
-def get_external_permissions(perm_list: list[dict], domain: str) -> list[dict]:
+def get_external_permissions(
+    perm_list: list[dict],
+    domain: str,
+    approved_domains: list[str] | None = None,
+    approved_emails: set[str] | None = None,
+) -> list[dict]:
     """Return list of external permission details."""
     external = []
     for perm in perm_list:
-        if is_external_permission(perm, domain):
+        if is_external_permission(perm, domain, approved_domains, approved_emails):
             detail = {
                 "type": perm.get("type", ""),
                 "role": perm.get("role", ""),
@@ -632,6 +829,10 @@ def audit_user_drive(
     user_email: str,
     domain: str,
     progress_callback: object | None = None,
+    credentials: object | None = None,
+    owned_only: bool = False,
+    approved_domains: list[str] | None = None,
+    approved_emails: set[str] | None = None,
 ) -> list[dict] | None:
     """Audit a single user's Drive for external shares.
 
@@ -641,8 +842,14 @@ def audit_user_drive(
     Uses smart filtering: if a folder is shared externally, files inside it
     are skipped unless they have *additional* external shares beyond what
     the folder provides.
+
+    If `credentials` is provided, it is used directly (personal mode).
+    Otherwise, delegated credentials are built from the service account.
     """
-    creds = get_delegated_credentials(credentials_file, SCOPES, user_email)
+    if credentials is not None:
+        creds = credentials
+    else:
+        creds = get_delegated_credentials(credentials_file, SCOPES, user_email)
     service = build("drive", "v3", credentials=creds)
 
     results = []
@@ -681,7 +888,9 @@ def audit_user_drive(
                     folder_parents[f["id"]] = f.get("parents", [])
 
                 permissions = f.get("permissions", [])
-                ext_perms = get_external_permissions(permissions, domain)
+                ext_perms = get_external_permissions(
+                    permissions, domain, approved_domains, approved_emails
+                )
                 if ext_perms:
                     all_items.append((f, ext_perms))
                     if f.get("mimeType") == "application/vnd.google-apps.folder":
@@ -712,7 +921,7 @@ def audit_user_drive(
             perm_descriptions = []
             for p in ext_perms:
                 if p["anyone"]:
-                    perm_descriptions.append(f"anyone ({p['role']})")
+                    perm_descriptions.append(f"anyone with the link ({p['role']})")
                 elif p["domain"]:
                     perm_descriptions.append(
                         f"domain:{p['domain']} ({p['role']})"
@@ -778,6 +987,9 @@ def audit_user_drive(
 
         return None
 
+    if owned_only:
+        results = [r for r in results if r["owner"].lower() == user_email.lower()]
+
     return results
 
 
@@ -787,6 +999,8 @@ def write_html_report(
     users_scanned: int,
     errors: int,
     domain: str = "",
+    allowlist_domains: int = 0,
+    allowlist_emails: int = 0,
 ) -> None:
     """Write a self-contained HTML report with clickable Google Drive links."""
     e = html_mod.escape
@@ -828,18 +1042,28 @@ def write_html_report(
     # ── Render rows recursively ──
     rows_html: list[str] = []
 
-    def _render_row(r: dict, depth: int = 0) -> None:
+    def _render_row(r: dict, depth: int = 0, parent_file_id: str = "") -> None:
         shares = r.get("external_shares", "")
         share_parts = [s.strip() for s in shares.split(";") if s.strip()]
 
-        # Detect external write/owner access
+        # Detect public links and external write/owner access
+        has_public_link = any(s.startswith("anyone with the link") for s in share_parts)
         has_ext_write = any(
             "(writer)" in s or "(owner)" in s for s in share_parts
         )
 
+        def _pill_class(s: str) -> str:
+            is_public = s.startswith("anyone with the link")
+            is_write = "(writer)" in s or "(owner)" in s
+            if is_public:
+                return " pill-public"
+            elif is_write:
+                return " pill-danger"
+            return ""
+
         pills = "".join(
             '<span class="pill{cls}">{text}</span>'.format(
-                cls=" pill-danger" if ("(writer)" in s or "(owner)" in s) else "",
+                cls=_pill_class(s),
                 text=e(s),
             )
             for s in share_parts
@@ -858,8 +1082,8 @@ def write_html_report(
             ' <span class="ext-badge">external</span>' if owner_is_external else ""
         )
 
-        # Flag: internal owner + external write = actionable risk
-        is_warning = owner_is_internal and has_ext_write
+        # Flag: internal owner + (external write OR public link) = actionable risk
+        is_warning = owner_is_internal and (has_ext_write or has_public_link)
 
         css_classes = []
         if owner_is_external:
@@ -868,13 +1092,30 @@ def write_html_report(
             css_classes.append("warning-row")
         if depth > 0:
             css_classes.append("child-row")
-        class_attr = f' class="{" ".join(css_classes)}"' if css_classes else ""
+        class_attr_parts = [f'class="{" ".join(css_classes)}"'] if css_classes else []
+
+        # Data attributes for collapsible tree
+        file_id = r["file_id"]
+        class_attr_parts.append(f'data-file-id="{e(file_id)}"')
+        if parent_file_id:
+            class_attr_parts.append(f'data-parent="{e(parent_file_id)}"')
+        data_attrs = " ".join(class_attr_parts)
 
         indent = f'<span class="indent" style="padding-left:{depth * 1.5}rem">' if depth else ""
         indent_close = "</span>" if depth else ""
         arrow = '<span class="child-arrow">\u21b3</span> ' if depth > 0 else ""
 
-        desc_count = _count_descendants(r["file_id"])
+        desc_count = _count_descendants(file_id)
+
+        # Toggle arrow for parent rows that have children
+        toggle = ""
+        if desc_count > 0:
+            toggle = (
+                f'<span class="toggle" data-target="{e(file_id)}" '
+                f'onclick="toggleChildren(this)" title="Collapse/expand nested items">'
+                f'\u25bc</span> '
+            )
+
         child_badge = (
             f' <span class="child-count">{desc_count} nested</span>'
             if desc_count > 0
@@ -882,8 +1123,8 @@ def write_html_report(
         )
 
         rows_html.append(
-            f"<tr{class_attr}>"
-            f"<td>{indent}{arrow}{link_html}{child_badge}{indent_close}</td>"
+            f"<tr {data_attrs}>"
+            f"<td>{indent}{arrow}{toggle}{link_html}{child_badge}{indent_close}</td>"
             f'<td><span class="type-badge {type_class}">{e(r["type"])}</span></td>'
             f'<td class="{owner_class}">{e(owner)}{owner_badge}</td>'
             f'<td>{e(r.get("user", ""))}</td>'
@@ -892,9 +1133,9 @@ def write_html_report(
         )
 
         # Render children sorted by name
-        kids = children_of.get(r["file_id"], [])
+        kids = children_of.get(file_id, [])
         for child in sorted(kids, key=lambda c: c.get("name", "").lower()):
-            _render_row(child, depth + 1)
+            _render_row(child, depth + 1, parent_file_id=file_id)
 
     for root in roots:
         _render_row(root)
@@ -905,6 +1146,21 @@ def write_html_report(
             f'<div class="card error">'
             f'<div class="card-value">{errors}</div>'
             f'<div class="card-label">Errors</div>'
+            f'</div>'
+        )
+
+    allowlist_total = allowlist_domains + allowlist_emails
+    allowlist_card = ""
+    if allowlist_total:
+        parts = []
+        if allowlist_domains:
+            parts.append(f"{allowlist_domains} domain{'s' if allowlist_domains != 1 else ''}")
+        if allowlist_emails:
+            parts.append(f"{allowlist_emails} email{'s' if allowlist_emails != 1 else ''}")
+        allowlist_card = (
+            f'<div class="card">'
+            f'<div class="card-value">{allowlist_total}</div>'
+            f'<div class="card-label">Approved ({", ".join(parts)})</div>'
             f'</div>'
         )
 
@@ -949,6 +1205,8 @@ def write_html_report(
            padding: 2px 8px; border-radius: 12px; font-size: 0.8rem;
            margin: 2px 4px 2px 0; white-space: nowrap; }}
   .pill-danger {{ background: #fde0dc; color: #c62828; font-weight: 600; }}
+  .pill-public {{ background: #c62828; color: #fff; font-weight: 700;
+                  border: 1px solid #b71c1c; }}
   tr.warning-row {{ background: #fff8f6; border-left: 3px solid #e53935; }}
   tr.warning-row:hover {{ background: #fff0ed; }}
   .owner-ext {{ color: #999; }}
@@ -960,10 +1218,19 @@ def write_html_report(
   .child-count {{ display: inline-block; background: #e8f0fe; color: #1a73e8;
                   padding: 1px 6px; border-radius: 4px; font-size: 0.7rem;
                   margin-left: 6px; vertical-align: middle; }}
-  .filter-bar {{ margin-bottom: 1rem; display: flex; align-items: center; gap: 1rem; }}
+  .toggle {{ cursor: pointer; display: inline-block; width: 1rem; text-align: center;
+             user-select: none; color: #666; font-size: 0.7rem; vertical-align: middle; }}
+  .toggle:hover {{ color: #1a73e8; }}
+  tr.collapsed {{ display: none; }}
+  .filter-bar {{ margin-bottom: 1rem; display: flex; align-items: center; gap: 1rem;
+                 flex-wrap: wrap; }}
   .filter-bar label {{ font-size: 0.9rem; cursor: pointer; user-select: none; }}
   .filter-bar input {{ cursor: pointer; }}
   .filter-count {{ font-size: 0.8rem; color: #999; }}
+  .filter-bar button {{ padding: 4px 12px; border: 1px solid #ddd; border-radius: 4px;
+                        background: #fff; font-size: 0.8rem; cursor: pointer;
+                        color: #333; }}
+  .filter-bar button:hover {{ background: #f0f0f0; }}
   .footer {{ margin-top: 1.5rem; color: #999; font-size: 0.8rem; }}
 </style>
 </head>
@@ -976,10 +1243,13 @@ def write_html_report(
   <div class="card"><div class="card-value">{files}</div><div class="card-label">Files</div></div>
   <div class="card"><div class="card-value">{users_scanned}</div><div class="card-label">Users scanned</div></div>
   {error_card}
+  {allowlist_card}
 </div>
 <div class="filter-bar">
   <label><input type="checkbox" id="hideExtOwners" onchange="toggleExtOwners()"> Hide externally owned items</label>
   <span class="filter-count">{internal_count} internal-owned, {external_owner_count} external-owned</span>
+  <button onclick="collapseAll()">Collapse all</button>
+  <button onclick="expandAll()">Expand all</button>
 </div>
 <table>
 <thead><tr><th>Name</th><th>Type</th><th>Owner</th><th>Found in</th><th>External shares</th></tr></thead>
@@ -994,6 +1264,46 @@ function toggleExtOwners() {{
   var rows = document.querySelectorAll("tr.ext-owner");
   for (var i = 0; i < rows.length; i++) {{
     rows[i].style.display = hide ? "none" : "";
+  }}
+}}
+function toggleChildren(el) {{
+  var targetId = el.getAttribute("data-target");
+  var collapsed = el.textContent.trim() === "\u25bc";
+  // Find direct children of this parent
+  var children = document.querySelectorAll('tr[data-parent="' + targetId + '"]');
+  for (var i = 0; i < children.length; i++) {{
+    if (collapsed) {{
+      children[i].classList.add("collapsed");
+      // Also collapse any grandchildren by triggering their toggles
+      var childToggle = children[i].querySelector(".toggle");
+      if (childToggle && childToggle.textContent.trim() === "\u25bc") {{
+        toggleChildren(childToggle);
+      }}
+    }} else {{
+      children[i].classList.remove("collapsed");
+      // Restore sub-toggles to expanded state
+      var childToggle = children[i].querySelector(".toggle");
+      if (childToggle && childToggle.textContent.trim() === "\u25b6") {{
+        toggleChildren(childToggle);
+      }}
+    }}
+  }}
+  el.textContent = collapsed ? "\u25b6" : "\u25bc";
+}}
+function collapseAll() {{
+  var toggles = document.querySelectorAll(".toggle");
+  for (var i = 0; i < toggles.length; i++) {{
+    if (toggles[i].textContent.trim() === "\u25bc") {{
+      toggleChildren(toggles[i]);
+    }}
+  }}
+}}
+function expandAll() {{
+  var toggles = document.querySelectorAll(".toggle");
+  for (var i = 0; i < toggles.length; i++) {{
+    if (toggles[i].textContent.trim() === "\u25b6") {{
+      toggleChildren(toggles[i]);
+    }}
   }}
 }}
 </script>
@@ -1048,104 +1358,105 @@ def main():
         help="Overwrite output file without prompting (env: GDRIVE_FORCE)",
     )
     parser.add_argument(
+        "--owned-only",
+        action="store_true",
+        help="Only report items owned by the scanned user (skip files owned by others)",
+    )
+    parser.add_argument(
+        "--personal",
+        metavar="CLIENT_SECRETS",
+        nargs="?",
+        const="setup",
+        help="Scan your own Drive using OAuth (no admin needed). "
+        "Pass the path to a client secrets JSON file, or combine "
+        "with --setup for guided setup.",
+    )
+    parser.add_argument(
+        "--approved",
+        metavar="FILE",
+        help="Path to a text file with approved email addresses or @domain "
+        "patterns (one per line) that should not be flagged as external",
+    )
+    parser.add_argument(
         "--setup",
         action="store_true",
         help="Interactive setup wizard: creates GCP project, service account, and .env",
     )
     args = parser.parse_args()
 
-    if args.setup:
+    # Load approved list: --approved <file> overrides the default approved.txt
+    approved_path = args.approved or DEFAULT_APPROVED_FILE
+    approved_domains: list[str] = []
+    approved_emails: set[str] = set()
+    if os.path.isfile(approved_path):
+        try:
+            approved_domains, approved_emails = load_approved_file(approved_path)
+            total_entries = len(approved_domains) + len(approved_emails)
+            print(f"✓ Loaded approved list: {approved_path} ({total_entries} entries)")
+        except OSError as exc:
+            print(f"❌ Cannot read approved list: {exc}")
+            sys.exit(1)
+    elif args.approved:
+        # User explicitly specified a file that doesn't exist
+        print(f"❌ Approved list not found: {args.approved}")
+        sys.exit(1)
+
+    if args.setup and args.personal:
+        # Personal setup wizard — then run the scan immediately
+        client_secrets = interactive_personal_setup()
+        args.personal = client_secrets
+    elif args.setup:
         interactive_setup()
         return
 
-    # Default output base name: use the user email if --user is set
-    if not args.output:
-        if args.user:
-            args.output = args.user.replace("@", "_").replace(".", "_")
-        else:
-            args.output = "external_shares"
-    # Strip any extension the user may have provided — we control the suffixes
-    args.output = os.path.splitext(args.output)[0]
+    # ── Personal mode (OAuth, own Drive only) ──
+    if args.personal:
+        if args.personal == "setup":
+            # Allow: --personal setup (without --setup flag)
+            client_secrets = interactive_personal_setup()
+            args.personal = client_secrets
+        if not os.path.exists(args.personal):
+            print(f"\n❌ Client secrets file not found: {args.personal}")
+            print("  Download it from: Google Cloud Console → APIs & Services → Credentials")
+            print("  Choose 'OAuth client ID' → Application type: Desktop app → Download JSON")
+            print("\n  Or run the setup wizard:  --personal --setup")
+            sys.exit(1)
 
-    # Validate required args (could come from CLI or .env)
-    missing = []
-    if not args.domain:
-        missing.append("--domain / GDRIVE_DOMAIN")
-    if not args.admin:
-        missing.append("--admin / GDRIVE_ADMIN")
-    if not args.credentials:
-        missing.append("--credentials / GDRIVE_CREDENTIALS")
-    if missing:
-        parser.error(
-            f"Missing required config: {', '.join(missing)}\n"
-            "  Run --setup for guided first-time configuration, or\n"
-            "  set them via CLI flags / .env file (see .env.example)"
-        )
+        print("=" * 60)
+        print("Google Drive — Personal External Sharing Audit")
+        print("=" * 60)
 
-    print("=" * 60)
-    print("Google Workspace Drive — External Sharing Audit")
-    print("=" * 60)
+        print("\nAuthenticating via OAuth...")
+        personal_creds, user_email = get_personal_credentials(args.personal)
+        domain = user_email.split("@")[1] if "@" in user_email else ""
+        print(f"  Logged in as: {user_email}")
+        print(f"  Domain: {domain}")
 
-    # ── Step 1: Validate credentials file ──
-    print(f"\nChecking credentials: {args.credentials}")
-    sa_data = validate_credentials_file(args.credentials)
+        # Resolve output name
+        if not args.output:
+            args.output = user_email.replace("@", "_").replace(".", "_")
+        args.output = os.path.splitext(args.output)[0]
 
-    # ── Step 2: Check output file ──
-    html_path = args.output + ".html"
-    if not args.force and os.path.exists(html_path):
-        resp = input(f"Output file '{html_path}' already exists. Overwrite? [y/N] ")
-        if resp.strip().lower() != "y":
-            print("Aborted.")
-            sys.exit(0)
+        html_path = args.output + ".html"
+        if not args.force and os.path.exists(html_path):
+            resp = input(f"Output file '{html_path}' already exists. Overwrite? [y/N] ")
+            if resp.strip().lower() != "y":
+                print("Aborted.")
+                sys.exit(0)
 
-    # ── Step 3: Get list of users to audit ──
-    if args.user:
-        print(f"\nSingle-user mode: {args.user}")
-        users = [args.user]
-    else:
-        users = list_all_users(args.credentials, args.admin, args.domain, sa_data)
+        print(f"\nScanning {user_email}'s Drive...")
 
-    if not users:
-        print("\n❌ No users found. Check that --domain is correct.")
-        sys.exit(1)
-
-    # ── Step 4: Fetch file counts for progress estimation ──
-    _log("Fetching file counts from Reports API...")
-    file_counts: dict[str, int | None] = {}
-    for user_email in users:
-        file_counts[user_email] = get_user_file_count(
-            args.credentials, args.admin, user_email
-        )
-    known = {u: c for u, c in file_counts.items() if c is not None}
-    if known:
-        _log(f"  Got file counts for {len(known)}/{len(users)} users")
-    else:
-        _log("  No file counts available — using indeterminate progress")
-
-    # ── Step 5: Audit each user's Drive ──
-    all_results: list[dict] = []
-    errors = 0
-
-    if RICH_AVAILABLE:
-        console = Console()
-        with Progress(
-            SpinnerColumn(),
-            TextColumn("[progress.description]{task.description}"),
-            BarColumn(),
-            MofNCompleteColumn(),
-            TimeElapsedColumn(),
-            console=console,
-        ) as progress:
-            user_task = progress.add_task("Users", total=len(users))
-            file_task = progress.add_task("Files", total=None)
-
-            for i, user_email in enumerate(users):
-                est = file_counts.get(user_email)
-                progress.update(user_task, description=f"[bold]{user_email}")
-                progress.update(
-                    file_task, completed=0, total=est,
-                    description="  scanning...",
-                )
+        if RICH_AVAILABLE:
+            console = Console()  # type: ignore[reportPossiblyUnbound]
+            with Progress(  # type: ignore[reportPossiblyUnbound]
+                SpinnerColumn(),  # type: ignore[reportPossiblyUnbound]
+                TextColumn("[progress.description]{task.description}"),  # type: ignore[reportPossiblyUnbound]
+                BarColumn(),  # type: ignore[reportPossiblyUnbound]
+                MofNCompleteColumn(),  # type: ignore[reportPossiblyUnbound]
+                TimeElapsedColumn(),  # type: ignore[reportPossiblyUnbound]
+                console=console,
+            ) as progress:
+                file_task = progress.add_task(f"  {user_email}", total=None)
 
                 def _on_progress(total_files: int) -> None:
                     progress.update(
@@ -1154,38 +1465,167 @@ def main():
                     )
 
                 result = audit_user_drive(
-                    args.credentials, user_email, args.domain,
+                    "", user_email, domain,
                     progress_callback=_on_progress,
+                    credentials=personal_creds,
+                    owned_only=args.owned_only,
+                    approved_domains=approved_domains,
+                    approved_emails=approved_emails,
                 )
+        else:
+            result = audit_user_drive(
+                "", user_email, domain,
+                credentials=personal_creds,
+                owned_only=args.owned_only,
+                approved_domains=approved_domains,
+                approved_emails=approved_emails,
+            )
+
+        all_results = result if result else []
+        errors = 0 if result is not None else 1
+        users = [user_email]
+
+        # Skip to results (reuse the same output logic below)
+        args.domain = domain
+
+        # Jump past the admin-mode scanning block
+    else:
+        # ── Admin mode (service account with domain-wide delegation) ──
+
+        # Default output base name: use the user email if --user is set
+        if not args.output:
+            if args.user:
+                args.output = args.user.replace("@", "_").replace(".", "_")
+            else:
+                args.output = "external_shares"
+        # Strip any extension the user may have provided — we control the suffixes
+        args.output = os.path.splitext(args.output)[0]
+
+        # Validate required args (could come from CLI or .env)
+        missing = []
+        if not args.domain:
+            missing.append("--domain / GDRIVE_DOMAIN")
+        if not args.admin:
+            missing.append("--admin / GDRIVE_ADMIN")
+        if not args.credentials:
+            missing.append("--credentials / GDRIVE_CREDENTIALS")
+        if missing:
+            parser.error(
+                f"Missing required config: {', '.join(missing)}\n"
+                "  Run --setup for guided first-time configuration, or\n"
+                "  set them via CLI flags / .env file (see .env.example)"
+            )
+
+        print("=" * 60)
+        print("Google Workspace Drive — External Sharing Audit")
+        print("=" * 60)
+
+        # ── Step 1: Validate credentials file ──
+        print(f"\nChecking credentials: {args.credentials}")
+        sa_data = validate_credentials_file(args.credentials)
+
+        # ── Step 2: Check output file ──
+        html_path = args.output + ".html"
+        if not args.force and os.path.exists(html_path):
+            resp = input(f"Output file '{html_path}' already exists. Overwrite? [y/N] ")
+            if resp.strip().lower() != "y":
+                print("Aborted.")
+                sys.exit(0)
+
+        # ── Step 3: Get list of users to audit ──
+        if args.user:
+            print(f"\nSingle-user mode: {args.user}")
+            users = [args.user]
+        else:
+            users = list_all_users(args.credentials, args.admin, args.domain, sa_data)
+
+        if not users:
+            print("\n❌ No users found. Check that --domain is correct.")
+            sys.exit(1)
+
+        # ── Step 4: Fetch file counts for progress estimation ──
+        _log("Fetching file counts from Reports API...")
+        file_counts: dict[str, int | None] = {}
+        for user_email in users:
+            file_counts[user_email] = get_user_file_count(
+                args.credentials, args.admin, user_email
+            )
+        known = {u: c for u, c in file_counts.items() if c is not None}
+        if known:
+            _log(f"  Got file counts for {len(known)}/{len(users)} users")
+        else:
+            _log("  No file counts available — using indeterminate progress")
+
+        # ── Step 5: Audit each user's Drive ──
+        all_results: list[dict] = []
+        errors = 0
+
+        if RICH_AVAILABLE:
+            console = Console()
+            with Progress(
+                SpinnerColumn(),
+                TextColumn("[progress.description]{task.description}"),
+                BarColumn(),
+                MofNCompleteColumn(),
+                TimeElapsedColumn(),
+                console=console,
+            ) as progress:
+                user_task = progress.add_task("Users", total=len(users))
+                file_task = progress.add_task("Files", total=None)
+
+                for i, user_email in enumerate(users):
+                    est = file_counts.get(user_email)
+                    progress.update(user_task, description=f"[bold]{user_email}")
+                    progress.update(
+                        file_task, completed=0, total=est,
+                        description="  scanning...",
+                    )
+
+                    def _on_progress(total_files: int) -> None:
+                        progress.update(
+                            file_task, completed=total_files,
+                            description=f"  {total_files:,} files",
+                        )
+
+                    result = audit_user_drive(
+                        args.credentials, user_email, args.domain,
+                        progress_callback=_on_progress,
+                        owned_only=args.owned_only,
+                        approved_domains=approved_domains,
+                        approved_emails=approved_emails,
+                    )
+                    if result is None:
+                        errors += 1
+                        console.print(f"  [yellow]⚠ Failed[/yellow]")
+                    elif result:
+                        all_results.extend(result)
+                        console.print(
+                            f"  [green]✓[/green] {user_email}: "
+                            f"{len(result)} externally shared items"
+                        )
+                    else:
+                        console.print(f"  [green]✓[/green] {user_email}: no external shares")
+
+                    progress.advance(user_task)
+                    if i < len(users) - 1:
+                        time.sleep(0.5)
+        else:
+            for i, user_email in enumerate(users, 1):
+                print(f"[{i}/{len(users)}] Scanning {user_email}...")
+                result = audit_user_drive(args.credentials, user_email, args.domain,
+                                         owned_only=args.owned_only,
+                                         approved_domains=approved_domains,
+                                         approved_emails=approved_emails)
                 if result is None:
                     errors += 1
-                    console.print(f"  [yellow]⚠ Failed[/yellow]")
                 elif result:
                     all_results.extend(result)
-                    console.print(
-                        f"  [green]✓[/green] {user_email}: "
-                        f"{len(result)} externally shared items"
-                    )
+                    print(f"  ✓ Found {len(result)} externally shared items")
                 else:
-                    console.print(f"  [green]✓[/green] {user_email}: no external shares")
+                    print(f"  ✓ No external shares")
 
-                progress.advance(user_task)
-                if i < len(users) - 1:
+                if i < len(users):
                     time.sleep(0.5)
-    else:
-        for i, user_email in enumerate(users, 1):
-            print(f"[{i}/{len(users)}] Scanning {user_email}...")
-            result = audit_user_drive(args.credentials, user_email, args.domain)
-            if result is None:
-                errors += 1
-            elif result:
-                all_results.extend(result)
-                print(f"  ✓ Found {len(result)} externally shared items")
-            else:
-                print(f"  ✓ No external shares")
-
-            if i < len(users):
-                time.sleep(0.5)
 
     # ── Step 5: Deduplicate (merging external_shares) and write results ──
     seen: dict[str, dict] = {}
@@ -1213,7 +1653,11 @@ def main():
             "external_shares",
         ]
         # Generate HTML report (primary output)
-        write_html_report(unique_results, html_path, len(users), errors, args.domain)
+        write_html_report(
+            unique_results, html_path, len(users), errors, args.domain,
+            allowlist_domains=len(approved_domains),
+            allowlist_emails=len(approved_emails),
+        )
 
         # Optionally generate CSV
         csv_path = args.output + ".csv" if args.csv else None
@@ -1237,7 +1681,11 @@ def main():
         print(f"  (Files inside externally shared folders were excluded)")
     else:
         # Still generate the HTML report (empty state)
-        write_html_report([], html_path, len(users), errors, args.domain)
+        write_html_report(
+            [], html_path, len(users), errors, args.domain,
+            allowlist_domains=len(approved_domains),
+            allowlist_emails=len(approved_emails),
+        )
 
         print(f"\n{'=' * 60}")
         print("✓ No externally shared files or folders found.")
@@ -1247,4 +1695,8 @@ def main():
 
 
 if __name__ == "__main__":
-    main()
+    try:
+        main()
+    except KeyboardInterrupt:
+        print("\n\nInterrupted — exiting.")
+        sys.exit(130)

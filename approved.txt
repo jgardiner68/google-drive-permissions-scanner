@@ -1,0 +1,11 @@
+# Approved list — email addresses and domains that should NOT be flagged as external.
+#
+# Lines starting with # are comments. Blank lines are ignored.
+#
+# Formats:
+#   @domain.com          — exclude all addresses ending in @domain.com
+#   user@example.com     — exclude this exact email address
+#
+# This file is loaded automatically. Override with --approved <path>.
+
+# Add your own trusted domains or addresses below:
